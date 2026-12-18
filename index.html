@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CS2模擬器 - CT 3D GLB 完整整合版</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+    }
+    </script>
+    <script>
+        window.CS2 = window.CS2 || {};
+        window.CS2_THREE_READY = (async () => {
+            async function loadFrom(base) {
+                const threeUrl = base === 'importmap' ? 'three' : base;
+                const addonsBase = base === 'importmap' ? 'three/addons/' : (base + '/examples/jsm/');
+                const [THREE, gltfMod, SkeletonUtils, bgUtils, envMod] = await Promise.all([
+                    import(threeUrl),
+                    import(addonsBase + 'loaders/GLTFLoader.js'),
+                    import(addonsBase + 'utils/SkeletonUtils.js'),
+                    import(addonsBase + 'utils/BufferGeometryUtils.js').catch(() => null),
+                    import(addonsBase + 'environments/RoomEnvironment.js').catch(() => null)
+                ]);
+                return {
+                    THREE,
+                    GLTFLoader: gltfMod.GLTFLoader,
+                    SkeletonUtils,
+                    BufferGeometryUtils: bgUtils,
+                    RoomEnvironment: envMod ? envMod.RoomEnvironment : null
+                };
+            }
+            try {
+                return await loadFrom('importmap');
+            } catch (e) {
+                return await loadFrom('https://esm.sh/three@0.170.0');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <!-- 隱藏連結供 ZIP 預覽器自動轉址相對路徑 -->
+    <a id="ct-model-link" href="assets/models/ct.glb" style="display:none;"></a>
+
+    <div id="game-wrapper">
+        <!-- 底層：Three.js WebGL 3D 場景 -->
+        <canvas id="glCanvas"></canvas>
+        <!-- 上層：2D 透明 HUD（準心、狙擊鏡、槍枝、擊殺欄） -->
+        <canvas id="hudCanvas" width="1920" height="1080"></canvas>
+
+        <div id="hud">$<span id="money-display">10000</span></div>
+        
+        <div id="overlay" class="overlay-screen">
+            <h1 style="color: #e49e13; font-weight: bold; margin: 0 0 8px 0; text-shadow: 2px 2px #000;">CS2 特訓場</h1>
+            <div class="model-bar">
+                <span id="model-status">正在載入 3D 引擎與 CT SAS 模型...</span>
+                <label class="btn btn-sm" for="input-ct-glb" style="background: #2A52BE; color: #fff;">更換 .glb</label>
+                <input type="file" id="input-ct-glb" accept=".glb,.gltf" style="display: none;">
+            </div>
+            
+            <div class="settings-scroll">
+                <h3 style="margin:5px 0; color:#fff;">遊戲設定</h3>
+                <div class="setting-container">
+                    <div class="setting-box">
+                        <label for="input-sens">CS 滑鼠靈敏度<br><span class="desc">(真實 1:1 CS2 靈敏度)</span></label>
+                        <input type="number" id="input-sens" class="sens-input" min="0.01" max="20" step="0.01" value="2.5">
+                    </div>
+                    <div class="setting-box">
+                        <label for="input-enemy-speed">敵人移動速度倍率 (Enemy Speed)</label>
+                        <input type="number" id="input-enemy-speed" class="sens-input" min="0" max="10" step="0.1" value="1.0">
+                    </div>
+                    <div class="setting-box">
+                        <label for="chk-hitbox">顯示 3D 命中盒<br><span class="desc">(除錯用：紅=頭、綠=身體)</span></label>
+                        <input type="checkbox" id="chk-hitbox">
+                    </div>
+                </div>
+
+                <h3 style="margin:15px 0 5px 0; color:#fff;">準心設定 (Crosshair)</h3>
+                <div class="setting-container">
+                    <div class="setting-box">
+                        <label for="ch-color">顏色 (Color)</label>
+                        <input type="color" id="ch-color" value="#00ff00">
+                    </div>
+                    <div class="setting-box">
+                        <label for="ch-len">長度 (Length)</label>
+                        <input type="number" id="ch-len" class="sens-input" min="1" max="50" step="1" value="6">
+                    </div>
+                    <div class="setting-box">
+                        <label for="ch-thick">粗細 (Thickness)</label>
+                        <input type="number" id="ch-thick" class="sens-input" min="1" max="15" step="0.5" value="2">
+                    </div>
+                    <div class="setting-box">
+                        <label for="ch-gap">間距 (Gap)</label>
+                        <input type="number" id="ch-gap" class="sens-input" min="0" max="30" step="1" value="3">
+                    </div>
+                    <div class="setting-box">
+                        <label for="ch-dot">中心點 (Dot)</label>
+                        <input type="checkbox" id="ch-dot">
+                    </div>
+                    <div class="setting-box">
+                        <label for="ch-dynamic">動態擴散 (Dynamic)</label>
+                        <input type="checkbox" id="ch-dynamic" checked>
+                    </div>
+                </div>
+            </div>
+
+            <div style="margin-top: 15px;">
+                <button class="btn" id="btn-play">點擊進入戰場</button>
+                <button class="btn" id="btn-edit" style="background: #555; color: #fff;">自訂地圖與標靶</button>
+            </div>
+            
+            <div style="margin-top: 15px; color: #aaa; text-align: center; font-size: 0.9rem; line-height: 1.6;">
+                控制： <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 移動 | <kbd>空白鍵</kbd> 跳躍 | <kbd>Shift</kbd> 蹲下<br>
+                武器： <kbd>1</kbd> 主武器 | <kbd>2</kbd> 小槍 | <kbd>3</kbd> 小刀 | <kbd>B</kbd> 購買<br>
+                <strong>編輯地圖：</strong> 選取上方工具後點擊或拖曳。<strong>清除元件</strong>：可選「橡皮擦」或按住<strong>滑鼠右鍵</strong>。
+            </div>
+        </div>
+
+        <div id="buy-menu" class="overlay-screen">
+            <h3 style="color: #fff; font-size: 1.8rem; margin: 0;">購買選單</h3>
+            <div style="color: #00ff00; font-size: 1.2rem; margin-top: 5px;">餘額: $<span id="buy-money">10000</span></div>
+            <div class="buy-grid">
+                <div class="weapon-card">
+                    <h4>Glock-18</h4>
+                    <p>半自動手槍</p>
+                    <p class="price">免費</p>
+                    <button class="btn" data-buy="pistol">裝備</button>
+                </div>
+                <div class="weapon-card">
+                    <h4>AK-47</h4>
+                    <p>全自動步槍</p>
+                    <p class="price">$2700</p>
+                    <button class="btn" id="btn-buy-ak" data-buy="rifle">購買</button>
+                </div>
+                <div class="weapon-card">
+                    <h4>SSG 08</h4>
+                    <p>輕型狙擊槍</p>
+                    <p class="price">$1700</p>
+                    <button class="btn" id="btn-buy-ssg" data-buy="ssg08">購買</button>
+                </div>
+                <div class="weapon-card">
+                    <h4>AWP</h4>
+                    <p>重型狙擊槍</p>
+                    <p class="price">$4750</p>
+                    <button class="btn" id="btn-buy-awp" data-buy="sniper">購買</button>
+                </div>
+            </div>
+            <button class="btn" id="btn-close-buy" style="margin-top: 20px; background: #555; color: #fff;">返回遊戲</button>
+        </div>
+
+        <div id="editor" class="overlay-screen">
+            <h3 style="color: #e49e13; margin: 5px 0;">地圖與戰術元件編輯器</h3>
+            <div class="editor-header">
+                <div>
+                    寬: <input type="number" id="input-w" class="size-input" min="5" max="32" value="16"> 
+                    高: <input type="number" id="input-h" class="size-input" min="5" max="32" value="16">
+                    <button class="btn" id="btn-resize" style="background: #0077cc; color: white; padding: 4px 8px; font-size: 0.85rem; margin-left: 5px;">套用尺寸</button>
+                </div>
+                <div class="tool-selector">
+                    <label><input type="radio" name="tool" value="wall" checked> 水泥牆</label>
+                    <label><input type="radio" name="tool" value="door-h"> 橫向門</label>
+                    <label><input type="radio" name="tool" value="door-v"> 直向門</label>
+                    <label><input type="radio" name="tool" value="ct"> CT</label>
+                    <label><input type="radio" name="tool" value="t"> 匪</label>
+                    <label><input type="radio" name="tool" value="eraser"> 橡皮擦</label>
+                </div>
+            </div>
+            <div id="grid-container"><div id="grid"></div></div>
+            <div id="editor-controls" style="margin-top: 10px;">
+                <button class="btn" id="btn-save" style="background: #00cc00; color: #fff;">儲存並返回</button>
+                <button class="btn" id="btn-clear" style="background: #cc0000; color: #fff;">清空內容</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/config.js"></script>
+    <script src="js/db.js"></script>
+    <script src="js/modelLoader.js"></script>
+    <script src="js/scene3d.js"></script>
+    <script src="js/editor.js"></script>
+    <script src="js/engine.js"></script>
+    <script src="js/renderer.js"></script>
+    <script src="js/main.js"></script>
+</body>
+</html>
